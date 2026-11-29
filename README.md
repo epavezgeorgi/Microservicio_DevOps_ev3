@@ -2,7 +2,7 @@
 
 Microservicio de gestión de **Usuarios, Productos y Tarjetas** (HackerFinder), desarrollado en **Java 21** con **Spring Boot 4** y **Maven**, con un pipeline CI/CD en **GitHub Actions** que incluye pruebas automatizadas, análisis de seguridad, contenedores, despliegue automático y orquestación.
 
-**Integrantes:** _Nombre 1_ · _Nombre 2_
+**Integrantes:** Eduardo Pavez
 
 > **EP3 – Observabilidad y entornos reales:** la documentación de monitoreo (Prometheus, Loki, Grafana), métricas, dashboards, políticas de cumplimiento y detención del pipeline está en **[docs/EP3-OBSERVABILIDAD.md](docs/EP3-OBSERVABILIDAD.md)**. Los pasos para ejecutar y demostrar todo están en **[docs/GUIA-PASO-A-PASO.md](docs/GUIA-PASO-A-PASO.md)**.
 
@@ -36,6 +36,38 @@ bash scripts/generar-trafico.sh    # tráfico de prueba para ver datos en los da
 | Grafana (usuario `admin`, clave `GRAFANA_PASSWORD` del `.env`) | http://localhost:3000 |
 | Prometheus (targets y alertas) | http://localhost:9090 |
 | Pushgateway (métricas del pipeline) | http://localhost:9091 |
+
+### Cómo verificar el monitoreo (guía para el docente)
+
+Requisito: Docker Desktop. En Windows, ejecutar los `.sh` con **Git Bash**.
+
+1. Clonar y levantar el entorno (la primera vez tarda unos minutos):
+   ```bash
+   git clone https://github.com/epavezgeorgi/Microservicio_DevOps_ev3.git
+   cd Microservicio_DevOps_ev3
+   cp .env.example .env
+   docker compose up -d --build
+   docker compose ps          # esperar a que "api" aparezca como healthy (~1-2 min)
+   ```
+2. Generar tráfico (incluye errores controlados 401, 404 y 409):
+   ```bash
+   bash scripts/generar-trafico.sh http://localhost:8080 300
+   ```
+3. **Prometheus**, http://localhost:9090
+   - *Status → Targets*: `usuarios-api` con **2 targets UP** (una por réplica), más las sondas de Nginx/MySQL y el Pushgateway.
+   - *Alerts*: 9 reglas de alerta cargadas.
+4. **Grafana**, http://localhost:3000 (usuario `admin`, contraseña `GRAFANA_PASSWORD` del `.env`). El dashboard **"Usuarios API · Observabilidad y CI/CD"** abre como inicio y muestra réplicas, disponibilidad, CPU/memoria, peticiones, errores, latencia y logs.
+5. **Métricas del pipeline** (cobertura, tiempo de despliegue, auditoría): se publican en cada deploy de `main`. Para verlas en el Grafana local, con [GitHub CLI](https://cli.github.com/):
+   ```bash
+   gh auth login
+   bash scripts/importar-metricas-ci.sh
+   ```
+   Sin GitHub CLI, los mismos valores están en el *Summary* de cada run en la pestaña **Actions**.
+6. (Opcional) Detección de anomalías: detener una réplica con
+   `docker stop $(docker compose ps -q api | head -1)`. Al minuto, Prometheus → *Alerts* muestra `ReplicasInsuficientes` en *Firing* y el dashboard la marca. Para restaurar: `docker compose up -d`.
+7. Apagar todo: `docker compose down -v`.
+
+Capturas de nuestra ejecución: **[docs/evidencias/Evidencia_grafana.pdf](docs/evidencias/Evidencia_grafana.pdf)**.
 
 Toda la arquitectura corre **en local**: la base de datos MySQL es un contenedor más (con su volumen `db_data`), así que no depende de ningún servidor externo.
 
