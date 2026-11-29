@@ -4,8 +4,6 @@ Microservicio de gestión de **Usuarios, Productos y Tarjetas** (HackerFinder), 
 
 **Integrantes:** Eduardo Pavez
 
-> **EP3 – Observabilidad y entornos reales:** la documentación de monitoreo (Prometheus, Loki, Grafana), métricas, dashboards, políticas de cumplimiento y detención del pipeline está en **[docs/EP3-OBSERVABILIDAD.md](docs/EP3-OBSERVABILIDAD.md)**. Los pasos para ejecutar y demostrar todo están en **[docs/GUIA-PASO-A-PASO.md](docs/GUIA-PASO-A-PASO.md)**.
-
 ---
 
 ## 1. Endpoints
@@ -96,7 +94,7 @@ En IntelliJ o VS Code basta con agregar la variable de entorno `DB_PASSWORD` en 
 │   ├── loki/ · alloy/           #   almacenamiento y recolección de logs
 │   └── grafana/                 #   datasources y dashboard versionado
 ├── scripts/                     # EP3: auditoría, verificación de monitoreo, métricas CI, tráfico
-├── docs/                        # EP3: documentación y guía paso a paso
+├── docs/                        # Evidencia Grafana
 ├── .env.example                 # variables de entorno requeridas (sin secretos reales)
 └── .github/
     ├── dependabot.yml           # escaneo de dependencias (Maven, Docker, Actions)
@@ -149,7 +147,7 @@ El pipeline respeta GitFlow: en `develop` se valida todo (pruebas, seguridad, im
 1. Crear una cuenta en [snyk.io](https://snyk.io), copiar el **API token** y agregarlo en *Settings → Secrets and variables → Actions* como `SNYK_TOKEN`.
 2. Activar *Dependabot alerts* y *Dependabot security updates* en *Settings → Code security*.
 3. (Opcional) Crear el environment `produccion-simulada` en *Settings → Environments* para exigir aprobación manual antes del despliegue.
-4. Proteger `main` y `develop` con el ruleset versionado en `.github/rulesets/proteccion-ramas.json`, que exige PR con aprobación y los checks **Pruebas unitarias**, **Auditoría de cumplimiento**, **Análisis de seguridad (Snyk)** y **Build y escaneo de imagen** (ver [docs/GUIA-PASO-A-PASO.md](docs/GUIA-PASO-A-PASO.md)).
+4. Proteger `main` y `develop` con el ruleset versionado en `.github/rulesets/proteccion-ramas.json`, que exige PR con aprobación y los checks **Pruebas unitarias**, **Auditoría de cumplimiento**, **Análisis de seguridad (Snyk)** y **Build y escaneo de imagen** ).
 
 ---
 
@@ -166,8 +164,7 @@ El pipeline respeta GitFlow: en `develop` se valida todo (pruebas, seguridad, im
 - Límites de CPU y memoria, reinicio automático, sistema de archivos **read-only** y `no-new-privileges`.
 - Las credenciales se leen desde variables de entorno (`.env`), nunca desde el código.
 
-**Orquestación simulada (en lugar de Kubernetes)**
-El entorno productivo se simula con Docker Compose, que cumple los mismos roles que un clúster Kubernetes: réplicas, descubrimiento de servicios por DNS, health checks, límites de recursos, configuración externa y secretos. La equivalencia detallada está en [docs/EP3-OBSERVABILIDAD.md](docs/EP3-OBSERVABILIDAD.md#2-despliegue-orquestado-ie2).
+
 
 **Mejoras de seguridad respecto a la evaluación anterior**
 - Se eliminaron del repositorio las credenciales de la base de datos (antes estaban escritas en `application-*.properties`); ahora se inyectan por variables de entorno o Secrets.
