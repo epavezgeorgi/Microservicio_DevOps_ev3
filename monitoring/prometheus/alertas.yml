@@ -1,0 +1,98 @@
+# Reglas de alerta: detectan anomalías en disponibilidad, errores, rendimiento y calidad.
+# Se ven en Prometheus (http://localhost:9090/alerts) y en el dashboard de Grafana.
+groups:
+  - name: disponibilidad
+    rules:
+      - alert: UsuariosApiCaida
+        expr: absent(up{job="usuarios-api"} == 1)
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: "Ninguna réplica de la API responde"
+          description: "Prometheus no puede leer métricas de ninguna réplica de usuarios-api."
+
+      - alert: ReplicasInsuficientes
+        expr: count(up{job="usuarios-api"} == 1) < 2
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "La API tiene menos de 2 réplicas sanas"
+          description: "Réplicas activas: {{ $value }}. Se perdió la redundancia del servicio."
+
+      - alert: ComponenteNoDisponible
+        expr: probe_success == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.componente }} no disponible"
+          description: "La sonda a {{ $labels.instance }} falla hace más de 1 minuto."
+
+  - name: errores-y-rendimiento
+    rules:
+      - alert: TasaErrores5xxAlta
+        expr: |
+          sum(rate(http_server_requests_seconds_count{job="usuarios-api", status=~"5.."}[2m]))
+            /
+          sum(rate(http_server_requests_seconds_count{job="usuarios-api"}[2m])) > 0.05
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Más del 5 % de las peticiones terminan en error 5xx"
+          description: "Tasa de errores actual: {{ $value | humanizePercentage }}."
+
+      - alert: LatenciaP95Alta
+        expr: |
+          histogram_quantile(0.95,
+            sum by (le) (rate(http_server_requests_seconds_bucket{job="usuarios-api", uri!~"/actuator.*"}[5m]))
+          ) > 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "El 5 % más lento de las peticiones tarda más de 1 s"
+          description: "p95 actual: {{ $value | humanizeDuration }}."
+
+      - alert: ErroresEnLogs
+        expr: sum by (instance) (increase(logback_events_total{job="usuarios-api", level="error"}[5m])) > 5
+        labels:
+          severity: warning
+        annotations:
+          summary: "Muchos errores en los logs de {{ $labels.instance }}"
+          description: "{{ $value | printf \"%.0f\" }} líneas de log ERROR en los últimos 5 minutos (ver panel de logs en Grafana)."
+
+  - name: recursos
+    rules:
+      - alert: CpuAlta
+        expr: process_cpu_usage{job="usuarios-api"} > 0.8
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "CPU sobre 80 % en {{ $labels.instance }}"
+          description: "Uso de CPU del proceso: {{ $value | humanizePercentage }}."
+
+      - alert: MemoriaHeapAlta
+        expr: |
+          sum by (instance) (jvm_memory_used_bytes{job="usuarios-api", area="heap"})
+            /
+          sum by (instance) (jvm_memory_max_bytes{job="usuarios-api", area="heap"} > 0) > 0.9
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Heap de la JVM sobre 90 % en {{ $labels.instance }}"
+          description: "Uso de heap: {{ $value | humanizePercentage }}."
+
+  - name: calidad-pipeline
+    rules:
+      - alert: CoberturaBajoMinimo
+        expr: max(ci_cobertura_lineas_ratio) < 0.70
+        labels:
+          severity: warning
+        annotations:
+          summary: "La cobertura de pruebas del último despliegue está bajo el 70 %"
+          description: "Cobertura: {{ $value | humanizePercentage }}."

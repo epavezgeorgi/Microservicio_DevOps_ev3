@@ -1,0 +1,11 @@
+.git
+.github
+target
+nginx
+*.md
+.mvn
+mvnw
+mvnw.cmd
+monitoring
+scripts
+docs

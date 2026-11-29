@@ -1,0 +1,64 @@
+# Prometheus - EP3 Observabilidad (DOY0101)
+# Recolecta métricas de: las réplicas de la API, la disponibilidad de cada componente
+# (sondas Blackbox) y las métricas del pipeline CI/CD (Pushgateway).
+global:
+  scrape_interval: 10s
+  evaluation_interval: 10s
+  external_labels:
+    entorno: produccion-simulada
+
+rule_files:
+  - /etc/prometheus/alertas.yml
+
+scrape_configs:
+  # 1) Métricas de la aplicación (Micrometer). El nombre "api" de Docker Compose
+  #    resuelve a TODAS las réplicas, así que cada una aparece como un target propio.
+  - job_name: usuarios-api
+    metrics_path: /actuator/prometheus
+    dns_sd_configs:
+      - names: [api]
+        type: A
+        port: 8080
+        refresh_interval: 10s
+
+  # 2) Disponibilidad vista "desde afuera" con Blackbox Exporter:
+  #    - HTTP a través del balanceador Nginx (lo que ve un usuario)
+  #    - TCP a la base de datos MySQL
+  - job_name: disponibilidad-http
+    metrics_path: /probe
+    params:
+      module: [http_2xx]
+    static_configs:
+      - targets:
+          - http://nginx/actuator/health
+          - http://nginx/api/status
+        labels:
+          componente: nginx-api
+    relabel_configs: &blackbox_relabel
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox:9115
+
+  - job_name: disponibilidad-tcp
+    metrics_path: /probe
+    params:
+      module: [tcp_connect]
+    static_configs:
+      - targets: ["db:3306"]
+        labels:
+          componente: mysql
+    relabel_configs: *blackbox_relabel
+
+  # 3) Métricas que publica el pipeline CI/CD (cobertura, tiempos de despliegue, auditoría)
+  - job_name: pipeline-ci
+    honor_labels: true
+    static_configs:
+      - targets: ["pushgateway:9091"]
+
+  # 4) Auto-monitoreo
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]

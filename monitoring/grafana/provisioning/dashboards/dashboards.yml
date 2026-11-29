@@ -1,0 +1,11 @@
+# Carga los dashboards versionados en el repositorio (monitoring/grafana/dashboards)
+apiVersion: 1
+
+providers:
+  - name: ep3
+    folder: EP3 DevOps
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    options:
+      path: /var/lib/grafana/dashboards

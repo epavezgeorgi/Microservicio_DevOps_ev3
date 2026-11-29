@@ -1,0 +1,285 @@
+name: CI-CD Usuarios API
+
+on:
+  push:
+    branches: [develop, main]
+  pull_request:
+    branches: [develop, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  IMAGE_NAME: ghcr.io/${{ github.repository_owner }}/usuarios-api
+
+jobs:
+  # 1) Compilación + pruebas unitarias (JUnit 5 + Mockito) + cobertura mínima con JaCoCo
+  test:
+    name: Pruebas unitarias
+    runs-on: ubuntu-latest
+    outputs:
+      inicio: ${{ steps.inicio.outputs.epoch }}
+      cobertura: ${{ steps.calidad.outputs.cobertura }}
+      pruebas: ${{ steps.calidad.outputs.pruebas }}
+      fallidas: ${{ steps.calidad.outputs.fallidas }}
+    steps:
+      - name: Marcar inicio del pipeline
+        id: inicio
+        run: echo "epoch=$(date +%s)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - name: Compilar, probar y verificar cobertura (mínimo 70%)
+        run: |
+          chmod +x mvnw
+          ./mvnw -B verify
+      - name: Métricas de calidad (cobertura y pruebas)
+        id: calidad
+        if: always()
+        run: |
+          COB=0; TOTAL=0; FALLIDAS=0
+          if [ -f target/site/jacoco/jacoco.csv ]; then
+            COB=$(awk -F, 'NR>1 { m+=$8; c+=$9 } END { if (m+c>0) printf "%.4f", c/(m+c); else print 0 }' target/site/jacoco/jacoco.csv)
+          fi
+          for f in target/surefire-reports/TEST-*.xml; do
+            [ -f "$f" ] || continue
+            linea=$(grep -m1 '<testsuite' "$f")
+            t=$(echo "$linea" | sed -n 's/.* tests="\([0-9]*\)".*/\1/p')
+            fa=$(echo "$linea" | sed -n 's/.* failures="\([0-9]*\)".*/\1/p')
+            er=$(echo "$linea" | sed -n 's/.* errors="\([0-9]*\)".*/\1/p')
+            TOTAL=$((TOTAL + ${t:-0})); FALLIDAS=$((FALLIDAS + ${fa:-0} + ${er:-0}))
+          done
+          echo "cobertura=$COB" >> "$GITHUB_OUTPUT"
+          echo "pruebas=$TOTAL" >> "$GITHUB_OUTPUT"
+          echo "fallidas=$FALLIDAS" >> "$GITHUB_OUTPUT"
+          {
+            echo "## Calidad"
+            echo "| Métrica | Valor | Umbral |"
+            echo "|---|---|---|"
+            echo "| Cobertura de líneas (JaCoCo) | $(awk -v c=$COB 'BEGIN{printf "%.1f", c*100}') % | ≥ 70 % (bloqueante) |"
+            echo "| Pruebas ejecutadas | $TOTAL | |"
+            echo "| Pruebas fallidas | $FALLIDAS | 0 (bloqueante) |"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Publicar reportes
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reportes-pruebas
+          path: |
+            target/surefire-reports/
+            target/site/jacoco/
+
+  # 1b) Auditoría de cumplimiento (EP3 - IE5): políticas de seguridad, calidad y trazabilidad
+  #     + validación del monitoreo como código (Prometheus, alertas, dashboard, compose)
+  compliance:
+    name: Auditoría de cumplimiento
+    runs-on: ubuntu-latest
+    outputs:
+      ok: ${{ steps.auditoria.outputs.ok }}
+      fallidos: ${{ steps.auditoria.outputs.fallidos }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Auditoría de políticas (scripts/auditoria.sh)
+        id: auditoria
+        run: bash scripts/auditoria.sh
+      - name: Validar configuración de Prometheus y probar reglas de alerta
+        run: |
+          docker run --rm -v "$PWD/monitoring/prometheus:/etc/prometheus:ro" --entrypoint promtool \
+            prom/prometheus:v3.5.0 check config /etc/prometheus/prometheus.yml
+          docker run --rm -v "$PWD/monitoring/prometheus:/etc/prometheus:ro" --entrypoint promtool \
+            prom/prometheus:v3.5.0 test rules /etc/prometheus/tests/alertas_test.yml
+      - name: Validar dashboard de Grafana y docker-compose
+        run: |
+          jq empty monitoring/grafana/dashboards/*.json
+          DB_PASSWORD=x DB_ROOT_PASSWORD=x GRAFANA_PASSWORD=x docker compose config -q
+      - name: Publicar reporte de auditoría
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reporte-auditoria
+          path: auditoria-reporte.md
+
+  # 2) Análisis de seguridad con Snyk (dependencias + código). Bloquea con severidad alta o crítica
+  security:
+    name: Análisis de seguridad (Snyk)
+    runs-on: ubuntu-latest
+    needs: test
+    env:
+      SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - name: Verificar token de Snyk
+        run: |
+          if [ -z "$SNYK_TOKEN" ]; then
+            echo "::error::Falta el secret SNYK_TOKEN (Settings > Secrets and variables > Actions)"
+            exit 1
+          fi
+      - name: Preparar Maven (permisos y dependencias)
+        run: |
+          chmod +x mvnw
+          ./mvnw -B -q dependency:resolve
+      - uses: snyk/actions/setup@master
+      - name: Snyk - dependencias (SCA)
+        run: snyk test --file=pom.xml --severity-threshold=high
+      - name: Snyk - código fuente (SAST)
+        run: snyk code test --severity-threshold=high
+
+  # 3) Construcción de la imagen Docker + escaneo con Trivy + publicación en GHCR
+  build:
+    name: Build y escaneo de imagen
+    runs-on: ubuntu-latest
+    needs: [security, compliance]
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Construir imagen Docker
+        run: |
+          docker build \
+            --label org.opencontainers.image.revision=${{ github.sha }} \
+            --label org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }} \
+            -t usuarios-api:${{ github.sha }} .
+      - name: Escanear imagen con Trivy (bloquea si hay CRITICAL/HIGH)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: usuarios-api:${{ github.sha }}
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+      - name: Publicar en GitHub Container Registry
+        if: github.event_name != 'pull_request'
+        run: |
+          IMAGE=${IMAGE_NAME,,}
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
+          docker tag usuarios-api:${{ github.sha }} $IMAGE:${{ github.sha }}
+          docker tag usuarios-api:${{ github.sha }} $IMAGE:${{ github.ref_name }}
+          docker push $IMAGE:${{ github.sha }}
+          docker push $IMAGE:${{ github.ref_name }}
+
+  # 4) Despliegue automático en entorno simulado (Docker Compose) - solo desde main
+  deploy:
+    name: Deploy (entorno simulado)
+    runs-on: ubuntu-latest
+    needs: [test, compliance, build]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    environment: produccion-simulada
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Login en GitHub Container Registry
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
+      - name: Preparar variables del entorno efímero
+        run: |
+          # Contraseñas aleatorias (enmascaradas en los logs, no quedan en el repositorio)
+          for v in DB_PASSWORD DB_ROOT_PASSWORD GRAFANA_PASSWORD; do
+            val=$(openssl rand -hex 16)
+            echo "::add-mask::$val"
+            echo "$v=$val" >> "$GITHUB_ENV"
+          done
+          echo "IMAGE=${IMAGE_NAME,,}:${{ github.sha }}" >> "$GITHUB_ENV"
+          echo "APP_VERSION=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+      - name: Levantar stack (aplicación + monitoreo) con la imagen del commit
+        run: |
+          INICIO=$(date +%s)
+          docker compose pull --quiet
+          docker compose up -d --no-build --wait --wait-timeout 300
+          echo "DURACION_DESPLIEGUE=$(( $(date +%s) - INICIO ))" >> "$GITHUB_ENV"
+          docker compose ps
+      - name: Smoke test
+        run: |
+          set -e
+          curl -fsS http://localhost:8080/actuator/health
+          echo
+          curl -fsS http://localhost:8080/api/status
+          echo
+          curl -fsS -X POST -H "Content-Type: application/json" \
+               -d '{"username":"smoke","nombreReal":"Smoke Test","email":"smoke@test.com","contrasena":"Sm0ke!"}' \
+               http://localhost:8080/api/usuarios/register
+          echo
+          curl -fsS -X POST -H "Content-Type: application/json" \
+               -d '{"username":"smoke","contrasena":"Sm0ke!"}' \
+               http://localhost:8080/api/usuarios/login
+      - name: Generar tráfico de prueba
+        run: bash scripts/generar-trafico.sh http://localhost:8080 30
+      - name: Verificar monitoreo (bloqueante)
+        run: bash scripts/verificar-monitoreo.sh
+      - name: Publicar métricas del pipeline en Prometheus (Pushgateway)
+        env:
+          RUN_ID: ${{ github.run_id }}
+          COMMIT: ${{ github.sha }}
+          RAMA: ${{ github.ref_name }}
+          COBERTURA: ${{ needs.test.outputs.cobertura }}
+          PRUEBAS: ${{ needs.test.outputs.pruebas }}
+          PRUEBAS_FALLIDAS: ${{ needs.test.outputs.fallidas }}
+          AUDITORIA_OK: ${{ needs.compliance.outputs.ok }}
+          AUDITORIA_FALLIDOS: ${{ needs.compliance.outputs.fallidos }}
+          INICIO_PIPELINE: ${{ needs.test.outputs.inicio }}
+        run: |
+          export COMMIT=${COMMIT::7}
+          bash scripts/publicar-metricas-ci.sh
+          # Confirmar que Prometheus ya recolectó las métricas del pipeline
+          for _ in $(seq 1 12); do
+            n=$(curl -s -G http://localhost:9090/api/v1/query --data-urlencode "query=count(ci_cobertura_lineas_ratio{run_id=\"$RUN_ID\"})" | jq -r '.data.result[0].value[1] // "0"')
+            [ "$n" = "1" ] && { echo "Prometheus recolectó las métricas del pipeline"; break; }
+            sleep 5
+          done
+          [ "$n" = "1" ] || { echo "::error::Prometheus no recolectó las métricas del pipeline"; exit 1; }
+      - name: Logs del despliegue
+        if: always()
+        run: docker compose logs --no-color > deploy-logs.txt || true; tail -n 100 deploy-logs.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: logs-despliegue
+          path: deploy-logs.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: metricas-ci
+          path: ci-metrics.prom
+          if-no-files-found: ignore
+      - name: Resumen de trazabilidad
+        run: |
+          {
+            echo "## Despliegue exitoso"
+            echo "| Dato | Valor |"
+            echo "|---|---|"
+            echo "| Commit | \`${{ github.sha }}\` |"
+            echo "| Rama | ${{ github.ref_name }} |"
+            echo "| Autor | ${{ github.actor }} |"
+            echo "| Imagen | \`${IMAGE_NAME,,}:${{ github.sha }}\` |"
+            echo "| Tiempo de despliegue | ${DURACION_DESPLIEGUE} s |"
+            echo "| Run | ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }} |"
+          } >> $GITHUB_STEP_SUMMARY
+
+  # 5) Alerta: si cualquier etapa falla (fuera de un PR) se abre un Issue automáticamente
+  alerta:
+    name: Alerta de fallo
+    runs-on: ubuntu-latest
+    needs: [test, compliance, security, build, deploy]
+    if: failure() && github.event_name != 'pull_request'
+    permissions:
+      issues: write
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            await github.rest.issues.create({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              title: `Pipeline fallido en ${context.ref.replace('refs/heads/','')} (${context.sha.substring(0,7)})`,
+              body: `El pipeline falló (pruebas, auditoría de cumplimiento, seguridad, build, despliegue o verificación de monitoreo).\n\nRun: ${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}\nCommit: ${context.sha}\nAutor: ${context.actor}`,
+              labels: ['pipeline-fallido']
+            });

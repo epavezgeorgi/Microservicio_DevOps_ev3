@@ -1,0 +1,77 @@
+# Pruebas unitarias de las reglas de alerta (se ejecutan en el pipeline con promtool).
+# Ejecutar en local:
+#   docker run --rm -v "$PWD/monitoring/prometheus:/p" -w /p --entrypoint promtool prom/prometheus:v3.5.0 test rules tests/alertas_test.yml
+rule_files:
+  - ../alertas.yml
+
+evaluation_interval: 10s
+
+tests:
+  # Si ambas réplicas dejan de responder se dispara la alerta crítica
+  - interval: 10s
+    input_series:
+      - series: 'up{job="usuarios-api", instance="api-1:8080"}'
+        values: "1 1 0 0 0 0 0 0"
+      - series: 'up{job="usuarios-api", instance="api-2:8080"}'
+        values: "1 1 0 0 0 0 0 0"
+    alert_rule_test:
+      - eval_time: 10s
+        alertname: UsuariosApiCaida
+        exp_alerts: []
+      - eval_time: 70s
+        alertname: UsuariosApiCaida
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: "Ninguna réplica de la API responde"
+              description: "Prometheus no puede leer métricas de ninguna réplica de usuarios-api."
+
+  # Una sola réplica caída: se pierde la redundancia
+  - interval: 10s
+    input_series:
+      - series: 'up{job="usuarios-api", instance="api-1:8080"}'
+        values: "1x12"
+      - series: 'up{job="usuarios-api", instance="api-2:8080"}'
+        values: "0x12"
+    alert_rule_test:
+      - eval_time: 90s
+        alertname: ReplicasInsuficientes
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "La API tiene menos de 2 réplicas sanas"
+              description: "Réplicas activas: 1. Se perdió la redundancia del servicio."
+
+  # 10 % de errores 5xx sostenido por más de 2 minutos
+  - interval: 15s
+    input_series:
+      - series: 'http_server_requests_seconds_count{job="usuarios-api", status="200", uri="/api/status"}'
+        values: "0+90x20"
+      - series: 'http_server_requests_seconds_count{job="usuarios-api", status="500", uri="/api/usuarios"}'
+        values: "0+10x20"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: TasaErrores5xxAlta
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: "Más del 5 % de las peticiones terminan en error 5xx"
+              description: "Tasa de errores actual: 10%."
+
+  # Cobertura informada por el pipeline bajo el mínimo
+  - interval: 10s
+    input_series:
+      - series: 'ci_cobertura_lineas_ratio{job="pipeline-ci", run_id="1"}'
+        values: "0.65"
+    alert_rule_test:
+      - eval_time: 0s
+        alertname: CoberturaBajoMinimo
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "La cobertura de pruebas del último despliegue está bajo el 70 %"
+              description: "Cobertura: 65%."

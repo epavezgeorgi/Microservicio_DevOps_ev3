@@ -1,0 +1,58 @@
+// Grafana Alloy: recolecta los logs de todos los contenedores del stack
+// (a través del socket de Docker) y los envía a Loki.
+
+discovery.docker "contenedores" {
+  host             = "unix:///var/run/docker.sock"
+  refresh_interval = "15s"
+}
+
+discovery.relabel "contenedores" {
+  targets = []
+
+  // Nombre del contenedor, p. ej. "microservicio_devops-main-api-1"
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/(.*)"
+    target_label  = "container"
+  }
+
+  // Servicio de Docker Compose: api, db, nginx, prometheus...
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    target_label  = "service"
+  }
+
+  // Imagen (incluye el SHA del commit en el despliegue del pipeline -> trazabilidad)
+  rule {
+    source_labels = ["__meta_docker_container_label_org_opencontainers_image_revision"]
+    target_label  = "revision"
+  }
+}
+
+loki.source.docker "contenedores" {
+  host          = "unix:///var/run/docker.sock"
+  targets       = discovery.docker.contenedores.targets
+  relabel_rules = discovery.relabel.contenedores.rules
+  forward_to    = [loki.process.nivel.receiver]
+}
+
+// Extrae el nivel del log de Spring Boot (INFO, WARN, ERROR) como etiqueta
+loki.process "nivel" {
+  stage.regex {
+    expression = "\\s(?P<level>TRACE|DEBUG|INFO|WARN|ERROR)\\s"
+  }
+
+  stage.labels {
+    values = {
+      level = "",
+    }
+  }
+
+  forward_to = [loki.write.local.receiver]
+}
+
+loki.write "local" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}
