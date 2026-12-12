@@ -133,7 +133,8 @@ jobs:
           # Snyk usa el wrapper ./mvnw si existe: necesita permiso de ejecución
           chmod +x mvnw
           mvn -B -q dependency:resolve
-      - uses: snyk/actions/setup@master
+      # Acciones de terceros fijadas por SHA de commit completo (Dependabot las actualiza)
+      - uses: snyk/actions/setup@11b673cfb4b0dc0d860a1323caa199d54950dcce # master
       - name: Snyk - dependencias (SCA)
         run: snyk test --file=pom.xml --severity-threshold=high
       - name: Snyk - código fuente (SAST)
@@ -211,7 +212,7 @@ jobs:
             --label "org.opencontainers.image.source=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
             -t "usuarios-api:${GITHUB_SHA}" .
       - name: Escanear imagen con Trivy (bloquea si hay CRITICAL/HIGH)
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: usuarios-api:${{ github.sha }}
           severity: CRITICAL,HIGH
