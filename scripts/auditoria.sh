@@ -150,6 +150,8 @@ grep -q -- '--severity-threshold=high' "$WF" || FALTA="$FALTA snyk-sin-umbral"
 grep -qE 'exit-code:[[:space:]]*"?1"?' "$WF" || FALTA="$FALTA trivy-no-bloquea"
 grep -qE 'continue-on-error:[[:space:]]*true' "$WF" && FALTA="$FALTA continue-on-error"
 grep -qE 'skipTests|maven\.test\.skip' "$WF" && FALTA="$FALTA pruebas-omitidas"
+grep -q -- 'sonar.qualitygate.wait=true' "$WF" || FALTA="$FALTA sonar-sin-quality-gate"
+grep -q -- 'scripts/pruebas-aceptacion.sh' "$WF" || FALTA="$FALTA sin-pruebas-aceptacion"
 resultado C13 "ISO A.8.32" "Pipeline mantiene sus controles bloqueantes" "$(vacio "$FALTA")" "$FALTA"
 
 # ---------------------------------------------------------------------------
