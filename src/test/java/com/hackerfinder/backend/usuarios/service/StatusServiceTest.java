@@ -1,6 +1,7 @@
 package com.hackerfinder.backend.usuarios.service;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.mockito.Mockito.when;
 
 import com.hackerfinder.backend.usuarios.repository.UsuarioRepository;
@@ -40,5 +41,7 @@ class StatusServiceTest {
 
         assertEquals("DEGRADADO", estado.get("estado"));
         assertEquals("ERROR DE CONEXIÓN", estado.get("base_de_datos"));
+        // el mensaje interno de la excepción no debe llegar al cliente
+        assertFalse(estado.containsKey("error_detalle"));
     }
 }
