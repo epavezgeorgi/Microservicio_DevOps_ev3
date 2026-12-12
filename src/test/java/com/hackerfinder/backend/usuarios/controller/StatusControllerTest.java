@@ -31,4 +31,13 @@ class StatusControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.estado").value("OPERATIVO"));
     }
+
+    @Test
+    void status_ShouldReturn503_WhenDatabaseIsDown() throws Exception {
+        when(statusService.verificarEstadoSistema()).thenReturn(Map.of("estado", "DEGRADADO"));
+
+        mockMvc.perform(get("/api/status"))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.estado").value("DEGRADADO"));
+    }
 }
