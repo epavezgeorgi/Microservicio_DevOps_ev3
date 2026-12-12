@@ -14,10 +14,14 @@ env:
   IMAGE_NAME: ghcr.io/${{ github.repository_owner }}/usuarios-api
 
 jobs:
-  # 1) Compilación + pruebas unitarias (JUnit 5 + Mockito) + cobertura mínima con JaCoCo
+  # 1) Compilación + pruebas unitarias (JUnit 5 + Mockito) + cobertura mínima con JaCoCo.
+  #    Las pruebas se ejecutan DENTRO de un contenedor Maven + JDK 21 (misma imagen que la
+  #    etapa de compilación del Dockerfile), así el entorno de pruebas es idéntico y reproducible.
   test:
     name: Pruebas unitarias
     runs-on: ubuntu-latest
+    container:
+      image: maven:3.9-eclipse-temurin-21
     outputs:
       inicio: ${{ steps.inicio.outputs.epoch }}
       cobertura: ${{ steps.calidad.outputs.cobertura }}
@@ -28,15 +32,16 @@ jobs:
         id: inicio
         run: echo "epoch=$(date +%s)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - name: Caché de dependencias Maven
+        uses: actions/cache@v4
         with:
-          distribution: temurin
-          java-version: "21"
-          cache: maven
-      - name: Compilar, probar y verificar cobertura (mínimo 70%)
+          path: .m2/repository
+          key: maven-${{ hashFiles('pom.xml') }}
+          restore-keys: maven-
+      - name: Compilar, probar y verificar cobertura (mínimo 70%) dentro del contenedor
         run: |
-          chmod +x mvnw
-          ./mvnw -B verify
+          java -version
+          mvn -B -Dmaven.repo.local=.m2/repository verify
       - name: Métricas de calidad (cobertura y pruebas)
         id: calidad
         if: always()
@@ -123,21 +128,63 @@ jobs:
             echo "::error::Falta el secret SNYK_TOKEN (Settings > Secrets and variables > Actions)"
             exit 1
           fi
-      - name: Preparar Maven (permisos y dependencias)
-        run: |
-          chmod +x mvnw
-          ./mvnw -B -q dependency:resolve
+      - name: Preparar Maven (dependencias)
+        run: mvn -B -q dependency:resolve
       - uses: snyk/actions/setup@master
       - name: Snyk - dependencias (SCA)
         run: snyk test --file=pom.xml --severity-threshold=high
       - name: Snyk - código fuente (SAST)
         run: snyk code test --severity-threshold=high
 
-  # 3) Construcción de la imagen Docker + escaneo con Trivy + publicación en GHCR
+  # 2b) Análisis estático de calidad con SonarQube (SonarCloud). Se ejecuta en cada push y en
+  #     cada Pull Request (develop y main). Incluye la cobertura de JaCoCo y espera el resultado
+  #     del Quality Gate: si no se cumple, el job falla y el pipeline NO construye ni despliega.
+  sonar:
+    name: Análisis de calidad (SonarQube)
+    runs-on: ubuntu-latest
+    needs: test
+    env:
+      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+      SONAR_ORGANIZATION: ${{ vars.SONAR_ORGANIZATION || github.repository_owner }}
+      SONAR_PROJECT_KEY: ${{ vars.SONAR_PROJECT_KEY || format('{0}_{1}', github.repository_owner, github.event.repository.name) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0             # historial completo: Sonar lo usa para detectar código nuevo
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - name: Verificar token de SonarCloud
+        run: |
+          if [ -z "$SONAR_TOKEN" ]; then
+            echo "::error::Falta el secret SONAR_TOKEN (Settings > Secrets and variables > Actions)"
+            exit 1
+          fi
+      - name: Análisis SonarQube + Quality Gate (bloqueante)
+        run: |
+          mvn -B verify org.sonarsource.scanner.maven:sonar-maven-plugin:sonar \
+            -Dsonar.host.url=https://sonarcloud.io \
+            -Dsonar.organization="$SONAR_ORGANIZATION" \
+            -Dsonar.projectKey="$SONAR_PROJECT_KEY" \
+            -Dsonar.coverage.jacoco.xmlReportPaths=target/site/jacoco/jacoco.xml \
+            -Dsonar.qualitygate.wait=true \
+            -Dsonar.qualitygate.timeout=300
+      - name: Resumen
+        if: always()
+        run: |
+          {
+            echo "## SonarQube"
+            echo "Dashboard: https://sonarcloud.io/project/overview?id=${SONAR_PROJECT_KEY}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # 3) Construcción de la imagen Docker + escaneo con Trivy + publicación en GHCR y Docker Hub
+  #    (solo llega aquí si pasaron pruebas, Snyk, SonarQube y la auditoría)
   build:
     name: Build y escaneo de imagen
     runs-on: ubuntu-latest
-    needs: [security, compliance]
+    needs: [security, sonar, compliance]
     permissions:
       contents: read
       packages: write
@@ -165,14 +212,84 @@ jobs:
           docker tag usuarios-api:${{ github.sha }} $IMAGE:${{ github.ref_name }}
           docker push $IMAGE:${{ github.sha }}
           docker push $IMAGE:${{ github.ref_name }}
+      - name: Publicar en Docker Hub
+        if: github.event_name != 'pull_request'
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          if [ -z "$DOCKERHUB_USERNAME" ] || [ -z "$DOCKERHUB_TOKEN" ]; then
+            echo "::error::Faltan los secrets DOCKERHUB_USERNAME y/o DOCKERHUB_TOKEN"
+            exit 1
+          fi
+          echo "$DOCKERHUB_TOKEN" | docker login -u "$DOCKERHUB_USERNAME" --password-stdin
+          REPO="${DOCKERHUB_USERNAME,,}/usuarios-api"
+          ETIQUETAS="${{ github.sha }} ${{ github.ref_name }}"
+          # "latest" solo representa lo que está en producción (main)
+          [ "${{ github.ref_name }}" = "main" ] && ETIQUETAS="$ETIQUETAS latest"
+          for t in $ETIQUETAS; do
+            docker tag usuarios-api:${{ github.sha }} "$REPO:$t"
+            docker push "$REPO:$t"
+          done
+          {
+            echo "## Imagen publicada"
+            echo "| Registro | Imagen |"
+            echo "|---|---|"
+            echo "| GitHub Container Registry | \`${IMAGE_NAME,,}:${{ github.sha }}\` |"
+            echo "| Docker Hub | \`$REPO:${{ github.sha }}\` (etiquetas: $ETIQUETAS) |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # 3b) Pruebas de aceptación: se levanta la aplicación completa (MySQL + 2 réplicas + Nginx)
+  #     y se prueban los casos de uso por HTTP a través del balanceador. Se ejecuta en cada
+  #     Pull Request y push; el despliegue a producción depende de que pasen.
+  acceptance:
+    name: Pruebas de aceptación
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - uses: actions/checkout@v4
+      - name: Preparar variables del entorno de pruebas
+        run: |
+          for v in DB_PASSWORD DB_ROOT_PASSWORD GRAFANA_PASSWORD; do
+            val=$(openssl rand -hex 16)
+            echo "::add-mask::$val"
+            echo "$v=$val" >> "$GITHUB_ENV"
+          done
+          echo "IMAGE=usuarios-api:aceptacion" >> "$GITHUB_ENV"
+          echo "APP_VERSION=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+      - name: Levantar aplicación (MySQL + 2 réplicas + Nginx)
+        run: |
+          docker compose up -d --build --wait --wait-timeout 300 db api nginx
+          docker compose ps
+      - name: Verificar escalabilidad (2 réplicas activas)
+        run: |
+          N=$(docker compose ps -q api | wc -l)
+          echo "Réplicas de la API: $N"
+          [ "$N" -eq 2 ] || { echo "::error::Se esperaban 2 réplicas y hay $N"; exit 1; }
+      - name: Ejecutar pruebas de aceptación (bloqueante)
+        run: bash scripts/pruebas-aceptacion.sh http://localhost:8080
+      - name: Logs de la aplicación
+        if: always()
+        run: docker compose logs --no-color db api nginx > aceptacion-logs.txt || true; tail -n 60 aceptacion-logs.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pruebas-aceptacion
+          path: |
+            aceptacion-reporte.md
+            aceptacion-logs.txt
+          if-no-files-found: ignore
+      - name: Apagar entorno de pruebas
+        if: always()
+        run: docker compose down -v
 
   # 4) Despliegue automático en entorno simulado (Docker Compose) - solo desde main
   deploy:
     name: Deploy (entorno simulado)
     runs-on: ubuntu-latest
-    needs: [test, compliance, build]
+    needs: [test, compliance, build, acceptance]
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-    environment: produccion-simulada
+    environment: produccion-simulada   # requiere aprobación manual (Settings > Environments)
     permissions:
       contents: read
       packages: read
@@ -268,7 +385,7 @@ jobs:
   alerta:
     name: Alerta de fallo
     runs-on: ubuntu-latest
-    needs: [test, compliance, security, build, deploy]
+    needs: [test, compliance, security, sonar, build, acceptance, deploy]
     if: failure() && github.event_name != 'pull_request'
     permissions:
       issues: write
@@ -280,6 +397,6 @@ jobs:
               owner: context.repo.owner,
               repo: context.repo.repo,
               title: `Pipeline fallido en ${context.ref.replace('refs/heads/','')} (${context.sha.substring(0,7)})`,
-              body: `El pipeline falló (pruebas, auditoría de cumplimiento, seguridad, build, despliegue o verificación de monitoreo).\n\nRun: ${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}\nCommit: ${context.sha}\nAutor: ${context.actor}`,
+              body: `El pipeline falló (pruebas, auditoría de cumplimiento, seguridad, SonarQube, build, pruebas de aceptación, despliegue o verificación de monitoreo).\n\nRun: ${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}\nCommit: ${context.sha}\nAutor: ${context.actor}`,
               labels: ['pipeline-fallido']
             });
