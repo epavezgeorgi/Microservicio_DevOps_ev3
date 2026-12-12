@@ -139,7 +139,10 @@ jobs:
       - name: Snyk - código fuente (SAST)
         run: snyk code test --severity-threshold=high
 
-  # 2b) Análisis estático de calidad con SonarQube Cloud (región US: sonarqube.us). Se ejecuta en cada push y en
+  # 2b) Análisis estático de calidad con SonarQube Cloud (región US: sonarqube.us).
+  #     El plan gratuito analiza solo la rama principal (main) y los Pull Requests, por eso el
+  #     análisis corre en cada PR (hacia develop o main) y en cada push a main. En un push a
+  #     develop el código ya fue analizado en su PR, y el job lo deja registrado en el resumen. Se ejecuta en cada push y en
   #     cada Pull Request (develop y main). Incluye la cobertura de JaCoCo y espera el resultado
   #     del Quality Gate: si no se cumple, el job falla y el pipeline NO construye ni despliega.
   sonar:
@@ -160,12 +163,14 @@ jobs:
           java-version: "21"
           cache: maven
       - name: Verificar token de SonarCloud
+        if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
         run: |
           if [ -z "$SONAR_TOKEN" ]; then
             echo "::error::Falta el secret SONAR_TOKEN (Settings > Secrets and variables > Actions)"
             exit 1
           fi
       - name: Análisis SonarQube + Quality Gate (bloqueante)
+        if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
         run: |
           # La organización está en la región US de SonarQube Cloud (sonarqube.us):
           # el scanner debe recibir sonar.region=us para autenticarse en esa instancia.
@@ -176,6 +181,10 @@ jobs:
             -Dsonar.coverage.jacoco.xmlReportPaths=target/site/jacoco/jacoco.xml \
             -Dsonar.qualitygate.wait=true \
             -Dsonar.qualitygate.timeout=300
+      - name: Push a develop (ya analizado en su Pull Request)
+        if: github.event_name != 'pull_request' && github.ref != 'refs/heads/main'
+        run: |
+          echo "::notice::El plan gratuito de SonarQube Cloud analiza solo main y Pull Requests; este commit se analizó en su PR."
       - name: Resumen
         if: always()
         run: |
