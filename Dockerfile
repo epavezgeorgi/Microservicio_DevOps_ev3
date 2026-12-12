@@ -13,6 +13,9 @@ FROM eclipse-temurin:21-jre-alpine
 LABEL org.opencontainers.image.title="usuarios-api" \
       org.opencontainers.image.description="Microservicio de Usuarios HackerFinder - EP2 DOY0101"
 
+# Aplica los parches de seguridad de Alpine publicados después de la imagen base
+RUN apk upgrade --no-cache
+
 # Usuario sin privilegios
 RUN addgroup -S app && adduser -S -G app -u 10001 app
 WORKDIR /app
