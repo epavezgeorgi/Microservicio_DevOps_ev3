@@ -128,8 +128,11 @@ jobs:
             echo "::error::Falta el secret SNYK_TOKEN (Settings > Secrets and variables > Actions)"
             exit 1
           fi
-      - name: Preparar Maven (dependencias)
-        run: mvn -B -q dependency:resolve
+      - name: Preparar Maven (permisos y dependencias)
+        run: |
+          # Snyk usa el wrapper ./mvnw si existe: necesita permiso de ejecución
+          chmod +x mvnw
+          mvn -B -q dependency:resolve
       - uses: snyk/actions/setup@master
       - name: Snyk - dependencias (SCA)
         run: snyk test --file=pom.xml --severity-threshold=high
@@ -164,7 +167,7 @@ jobs:
           fi
       - name: Análisis SonarQube + Quality Gate (bloqueante)
         run: |
-          mvn -B verify org.sonarsource.scanner.maven:sonar-maven-plugin:sonar \
+          mvn -B verify org.sonarsource.scanner.maven:sonar-maven-plugin:5.9.0.7382:sonar \
             -Dsonar.host.url=https://sonarcloud.io \
             -Dsonar.organization="$SONAR_ORGANIZATION" \
             -Dsonar.projectKey="$SONAR_PROJECT_KEY" \
