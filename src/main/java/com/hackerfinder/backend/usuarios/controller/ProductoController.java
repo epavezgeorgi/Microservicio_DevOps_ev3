@@ -8,7 +8,9 @@ import org.springframework.http.ResponseEntity;
 import com.hackerfinder.backend.usuarios.service.ProductoService;
 import com.hackerfinder.backend.usuarios.model.Producto;
 import java.util.List;
+import java.util.Map;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -65,6 +67,23 @@ public class ProductoController {
                 return ResponseEntity.ok(productos);
             }
         } catch (Exception e) {
+            return ResponseEntity.notFound().build();
+        }
+    }
+
+    // PATCH METHODS
+
+    // Actualiza solo el stock de un producto. Body esperado: {"stock": 25}
+    // 200 si se actualiza, 400 si el stock falta o es negativo, 404 si el producto no existe
+    @PatchMapping("/{id}/stock")
+    public ResponseEntity<Producto> actualizarStock(@PathVariable Long id, @RequestBody Map<String, Integer> body) {
+        Integer nuevoStock = body.get("stock");
+        if (nuevoStock == null || nuevoStock < 0) {
+            return ResponseEntity.badRequest().build();
+        }
+        try {
+            return ResponseEntity.ok(productoService.actualizarStock(id, nuevoStock));
+        } catch (RuntimeException e) {
             return ResponseEntity.notFound().build();
         }
     }
