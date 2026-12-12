@@ -14,6 +14,7 @@ Microservicio de gestión de **Usuarios, Productos y Tarjetas** (HackerFinder), 
 | POST | `/api/usuarios/login` | Inicio de sesión |
 | GET | `/api/usuarios`, `/api/usuarios/{id}`, `/api/usuarios/username/{username}` | Consultas de usuarios |
 | POST / GET | `/api/productos`, `/api/productos/{id}`, `/api/productos/categoria/{categoria}` | Productos |
+| PATCH | `/api/productos/{id}/stock` | Actualiza solo el stock de un producto. Body `{"stock": 25}` (400 si es negativo, 404 si no existe) |
 | GET | `/api/status` | Estado de la aplicación y de la base de datos |
 | GET | `/actuator/health` (`/liveness`, `/readiness`) | Health checks para Docker y Kubernetes |
 | GET | `/actuator/prometheus` | Métricas para Prometheus (solo red interna; Nginx lo bloquea hacia afuera) |

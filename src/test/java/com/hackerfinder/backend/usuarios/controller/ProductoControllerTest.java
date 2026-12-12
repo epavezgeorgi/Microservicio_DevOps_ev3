@@ -1,6 +1,10 @@
 package com.hackerfinder.backend.usuarios.controller;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
@@ -92,5 +96,43 @@ class ProductoControllerTest {
                 .andExpect(jsonPath("$[0].categoria").value("Accesorios"));
         mockMvc.perform(get("/api/productos/categoria/Vacia"))
                 .andExpect(status().isNoContent());
+    }
+
+    @Test
+    void actualizarStock_ShouldReturnOk_WhenProductExists() throws Exception {
+        Producto actualizado = new Producto(1L, "Mouse", 99.99, 25, "Accesorios", "Mouse ergonómico");
+        when(productoService.actualizarStock(1L, 25)).thenReturn(actualizado);
+
+        mockMvc.perform(patch("/api/productos/1/stock")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"stock\":25}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.stock").value(25));
+    }
+
+    @Test
+    void actualizarStock_ShouldReturnNotFound_WhenProductDoesNotExist() throws Exception {
+        when(productoService.actualizarStock(99L, 5))
+                .thenThrow(new RuntimeException("Producto no encontrado con ID: 99"));
+
+        mockMvc.perform(patch("/api/productos/99/stock")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"stock\":5}"))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void actualizarStock_ShouldReturnBadRequest_WhenStockIsInvalid() throws Exception {
+        mockMvc.perform(patch("/api/productos/1/stock")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"stock\":-3}"))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(patch("/api/productos/1/stock")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{}"))
+                .andExpect(status().isBadRequest());
+
+        // con datos inválidos nunca se llega a tocar la base de datos
+        verify(productoService, never()).actualizarStock(anyLong(), anyInt());
     }
 }
